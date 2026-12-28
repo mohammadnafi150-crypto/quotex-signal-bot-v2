@@ -1,1 +1,341 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quotex Signal Bot</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #121826;
+      --card2: #182032;
+      --border: #25314a;
+      --text: #e6edf7;
+      --muted: #8fa1bf;
+      --green: #16c784;
+      --red: #ea3943;
+      --amber: #f5b942;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 12px; }
+    .topbar, .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .topbar {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      align-items: center; justify-content: space-between;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, input, button {
+      background: var(--card2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-size: 13px;
+    }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--blue); border-color: var(--blue); }
+    button.danger { background: rgba(234,57,67,.18); border-color: var(--red); color: #ff8b92; }
+    .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+    @media (max-width: 780px) { .grid { grid-template-columns: 1fr; } }
+    canvas { width: 100%; height: 300px; background: #090d14; border-radius: 10px; display: block; }
+    .signal-box {
+      padding: 14px; border-radius: 10px; text-align: center;
+      border: 1px solid var(--border); background: var(--card2); margin-bottom: 10px;
+    }
+    .call { color: var(--green); border-color: var(--green); }
+    .put { color: var(--red); border-color: var(--red); }
+    .wait { color: var(--amber); border-color: var(--amber); }
+    .sig-main { font-size: 26px; font-weight: 800; letter-spacing: 1px; }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; }
+    .metric { background: var(--card2); padding: 8px; border-radius: 8px; border: 1px solid var(--border); }
+    .metric span { display: block; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 7px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+    .badge-w { color: var(--green); font-weight: 700; }
+    .badge-l { color: var(--red); font-weight: 700; }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="row">
+        <strong>Quotex Signal Bot</strong>
+        <select id="pair">
+          <option value="EUR/USD OTC">EUR/USD OTC</option>
+          <option value="GBP/USD OTC">GBP/USD OTC</option>
+          <option value="USD/JPY OTC">USD/JPY OTC</option>
+          <option value="EUR/USD">EUR/USD</option>
+        </select>
+        <select id="tf">
+          <option value="60">1M</option>
+          <option value="300">5M</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="muted">Timer: <strong id="timer">60s</strong></span>
+        <button id="wsBtn">API / WS</button>
+        <button id="killBtn" class="danger">Kill-Switch: OFF</button>
+      </div>
+    </div>
 
+    <div class="grid">
+      <div class="panel">
+        <canvas id="chart" width="680" height="300"></canvas>
+        <div class="row" style="margin-top:8px; justify-content:space-between;">
+          <span class="muted" id="priceInfo">Price: --</span>
+          <span class="muted">EMA 9 (Cyan) • EMA 21 (Amber) • Demo Feed</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div id="sigBox" class="signal-box wait">
+          <div id="sigText" class="sig-main">NO TRADE</div>
+          <div id="sigReason" class="muted">Sideways filter / waiting</div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><span>RSI (14)</span><strong id="rsiVal">--</strong></div>
+          <div class="metric"><span>Spread / Chop</span><strong id="chopVal">--</strong></div>
+          <div class="metric"><span>Win / Loss</span><strong id="wlVal">0 / 0</strong></div>
+          <div class="metric"><span>Risk / Trade</span><strong id="riskVal">$2</strong></div>
+        </div>
+
+        <div class="row" style="margin-top:10px;">
+          <button class="primary" style="flex:1" onclick="logResult('WIN')">Log WIN</button>
+          <button class="danger" style="flex:1" onclick="logResult('LOSS')">Log LOSS</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+        <strong>Signal Log (Demo)</strong>
+        <button onclick="clearLog()">Clear</button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Pair</th><th>Signal</th><th>Result</th></tr>
+        </thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("chart");
+    const ctx = canvas.getContext("2d");
+    let candles = [];
+    let price = 1.0850;
+    let killed = false;
+    let wsUrl = "";
+    let ws = null;
+    let lastSignal = "NO TRADE";
+    let wins = 0, losses = 0;
+
+    function seedCandles() {
+      candles = [];
+      for (let i = 0; i < 45; i++) {
+        const o = price;
+        const move = (Math.random() - 0.495) * 0.0014;
+        const c = +(o + move).toFixed(5);
+        const h = +(Math.max(o, c) + Math.random() * 0.0005).toFixed(5);
+        const l = +(Math.min(o, c) - Math.random() * 0.0005).toFixed(5);
+        candles.push({ o, h, l, c });
+        price = c;
+      }
+    }
+
+    function ema(arr, period) {
+      const k = 2 / (period + 1);
+      let out = [];
+      let prev = arr[0];
+      for (let i = 0; i < arr.length; i++) {
+        prev = i === 0 ? arr[i] : arr[i] * k + prev * (1 - k);
+        out.push(prev);
+      }
+      return out;
+    }
+
+    function calcRSI(closes, period = 14) {
+      if (closes.length <= period) return 50;
+      let gains = 0, lossesSum = 0;
+      for (let i = closes.length - period; i < closes.length; i++) {
+        const diff = closes[i] - closes[i - 1];
+        if (diff >= 0) gains += diff; else lossesSum -= diff;
+      }
+      if (lossesSum === 0) return 100;
+      const rs = (gains / period) / (lossesSum / period);
+      return +(100 - 100 / (1 + rs)).toFixed(1);
+    }
+
+    function playBeep(freq = 740) {
+      try {
+        const ac = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ac.createOscillator();
+        osc.type = "triangle";
+        osc.frequency.value = freq;
+        osc.connect(ac.destination);
+        osc.start();
+        setTimeout(() => { osc.stop(); ac.close(); }, 180);
+      } catch (_) {}
+    }
+
+    function evaluateSignal() {
+      const closes = candles.map(x => x.c);
+      const ema9 = ema(closes, 9);
+      const ema21 = ema(closes, 21);
+      const rsi = calcRSI(closes, 14);
+      const last = candles[candles.length - 1];
+      const gap = Math.abs(ema9[ema9.length - 1] - ema21[ema21.length - 1]);
+      const sideways = gap < 0.00018;
+
+      document.getElementById("rsiVal").textContent = rsi;
+      document.getElementById("chopVal").textContent = sideways ? "SIDEWAYS" : "TRENDING";
+
+      let sig = "NO TRADE", reason = "Trend/RSI filter not aligned";
+      if (killed) {
+        sig = "NO TRADE";
+        reason = "Kill-Switch ON";
+      } else if (sideways) {
+        sig = "NO TRADE";
+        reason = "Sideways market filtered";
+      } else if (rsi < 34 && last.c > last.o) {
+        sig = "CALL";
+        reason = "Oversold RSI + bullish close";
+      } else if (rsi > 66 && last.c < last.o) {
+        sig = "PUT";
+        reason = "Overbought RSI + bearish close";
+      }
+
+      const box = document.getElementById("sigBox");
+      const txt = document.getElementById("sigText");
+      box.className = "signal-box " + (sig === "CALL" ? "call" : sig === "PUT" ? "put" : "wait");
+      txt.textContent = sig;
+      document.getElementById("sigReason").textContent = reason;
+
+      if (sig !== lastSignal && (sig === "CALL" || sig === "PUT")) {
+        playBeep(sig === "CALL" ? 880 : 520);
+      }
+      lastSignal = sig;
+    }
+
+    function drawChart() {
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const slice = candles.slice(-40);
+      const minP = Math.min(...slice.map(x => x.l));
+      const maxP = Math.max(...slice.map(x => x.h));
+      const range = Math.max(maxP - minP, 0.0005);
+      const pad = 20;
+      const step = (w - pad * 2) / slice.length;
+      const yOf = p => h - pad - ((p - minP) / range) * (h - pad * 2);
+
+      slice.forEach((c, i) => {
+        const x = pad + i * step + step * 0.5;
+        const bull = c.c >= c.o;
+        ctx.strokeStyle = bull ? "#16c784" : "#ea3943";
+        ctx.beginPath(); ctx.moveTo(x, yOf(c.h)); ctx.lineTo(x, yOf(c.l)); ctx.stroke();
+
+        const top = yOf(Math.max(c.o, c.c));
+        const bot = yOf(Math.min(c.o, c.c));
+        ctx.fillStyle = bull ? "#16c784" : "#ea3943";
+        ctx.fillRect(x - step * 0.3, top, step * 0.6, Math.max(bot - top, 2));
+      });
+
+      const closes = slice.map(x => x.c);
+      const drawLine = (arr, color) => {
+        ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.beginPath();
+        arr.forEach((v, i) => {
+          const x = pad + i * step + step * 0.5;
+          const y = yOf(v);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      };
+      drawLine(ema(closes, 9), "#38bdf8");
+      drawLine(ema(closes, 21), "#f5b942");
+
+      const last = candles[candles.length - 1];
+      document.getElementById("priceInfo").textContent = `Price: ${last.c.toFixed(5)} (${document.getElementById("pair").value})`;
+    }
+
+    function tick() {
+      const sec = 60 - (Math.floor(Date.now() / 1000) % 60);
+      document.getElementById("timer").textContent = sec + "s";
+
+      const last = candles[candles.length - 1];
+      const delta = (Math.random() - 0.5) * 0.00035;
+      last.c = +(last.c + delta).toFixed(5);
+      last.h = Math.max(last.h, last.c);
+      last.l = Math.min(last.l, last.c);
+
+      if (sec === 60) {
+        const nextOpen = last.c;
+        candles.push({ o: nextOpen, h: nextOpen, l: nextOpen, c: nextOpen });
+        if (candles.length > 80) candles.shift();
+        evaluateSignal();
+      }
+      drawChart();
+    }
+
+    function logResult(res) {
+      if (res === "WIN") wins++; else losses++;
+      document.getElementById("wlVal").textContent = `${wins} / ${losses}`;
+      const row = document.createElement("tr");
+      const t = new Date().toLocaleTimeString();
+      row.innerHTML = `<td>${t}</td><td>${document.getElementById("pair").value}</td><td>${lastSignal}</td><td class="${res === "WIN" ? "badge-w" : "badge-l"}">${res}</td>`;
+      document.getElementById("logBody").prepend(row);
+    }
+
+    function clearLog() {
+      document.getElementById("logBody").innerHTML = "";
+      wins = 0; losses = 0;
+      document.getElementById("wlVal").textContent = "0 / 0";
+    }
+
+    document.getElementById("killBtn").onclick = (e) => {
+      killed = !killed;
+      e.target.textContent = `Kill-Switch: ${killed ? "ON" : "OFF"}`;
+      evaluateSignal();
+    };
+
+    document.getElementById("wsBtn").onclick = () => {
+      const url = prompt("WebSocket URL (wss://...):", wsUrl);
+      if (url === null) return;
+      wsUrl = url.trim();
+      if (ws) ws.close();
+      if (!wsUrl) return;
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          if (typeof d.price === "number") {
+            const last = candles[candles.length - 1];
+            last.c = d.price;
+            last.h = Math.max(last.h, d.price);
+            last.l = Math.min(last.l, d.price);
+            evaluateSignal();
+            drawChart();
+          }
+        } catch (_) {}
+      };
+    };
+
+    seedCandles();
+    evaluateSignal();
+    drawChart();
+    setInterval(tick, 1000);
+  </script>
+</body>
+</html>
